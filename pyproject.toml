@@ -1,0 +1,73 @@
+[project]
+name = "unfinished-machines"
+version = "0.1.0"
+description = "Send agent events and traces to Unfinished Machines"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "Unfinished Machines" }]
+keywords = ["agents", "llm", "observability", "tracing", "opentelemetry", "evaluation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Monitoring",
+    "Typing :: Typed",
+]
+dependencies = [
+    "requests>=2.32,<3",
+    # Nothing of OTLP is needed: spans leave through the SDK's own delivery, not through an
+    # OpenTelemetry exporter.
+    "opentelemetry-sdk>=1.36",
+]
+
+[project.urls]
+Homepage = "https://unfinishedmachines.com"
+Documentation = "https://unfinishedmachines.com/docs/sdk/python"
+Repository = "https://github.com/UnfinishedMachines/unfinished-machines-python"
+Issues = "https://github.com/UnfinishedMachines/unfinished-machines-python/issues"
+
+[project.scripts]
+unfinished-machines = "unfinished_machines.__main__:main"
+
+[project.optional-dependencies]
+openai = ["opentelemetry-instrumentation-openai>=0.60; python_version >= '3.10'"]
+anthropic = ["opentelemetry-instrumentation-anthropic>=0.60; python_version >= '3.10'"]
+bedrock = ["opentelemetry-instrumentation-bedrock>=0.60; python_version >= '3.10'"]
+google = ["opentelemetry-instrumentation-google-generativeai>=0.60; python_version >= '3.10'"]
+langchain = ["opentelemetry-instrumentation-langchain>=0.60; python_version >= '3.10'"]
+openai-agents = ["opentelemetry-instrumentation-openai-agents>=0.60; python_version >= '3.10'",
+                 "opentelemetry-instrumentation-openai>=0.60; python_version >= '3.10'"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "pytest-timeout>=2.4.0",
+    "openai>=2.48.0",
+    "anthropic>=0.125.0",
+    "opentelemetry-instrumentation-openai>=0.50.1",
+    "opentelemetry-instrumentation-anthropic>=0.50.1",
+    # The OpenTelemetry docs page sends spans with no SDK of ours; its example is run.
+    "opentelemetry-exporter-otlp-proto-http>=1.36",
+]
+
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["unfinished_machines"]
+
+# The source archive holds the package and what describes it, not the tests.
+[tool.hatch.build.targets.sdist]
+include = ["unfinished_machines", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
