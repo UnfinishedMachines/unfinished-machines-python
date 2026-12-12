@@ -11,15 +11,12 @@ from unfinished_machines import ReadError, Reader
 @pytest.fixture(scope="module")
 def seeded(server):
     """45 events for one user, 30 of which share one timestamp."""
-    auth = {"Authorization": f"Bearer {server.write_key}"}
     events = [{"event_id": f"rd-{i:02d}", "user_id": "reader_user", "event": "chat",
                "timestamp": "2026-12-03T10:00:00Z" if i < 30 else f"2026-12-03T11:00:{i - 30:02d}Z",
                "ai_data": {"input": f"question {i}", "output": "answer", "convo_id": "rd-convo"}}
               for i in range(45)]
-    assert requests.post(f"{server.url}/events/track", headers=auth, json=events,
-                         timeout=10).json()["accepted"] == 45
-    requests.post(f"{server.url}/users/identify", headers=auth, timeout=10,
-                  json=[{"user_id": "reader_user", "traits": {"plan": "pro"}}])
+    assert server.send("events/track", events).json()["accepted"] == 45
+    server.send("users/identify", [{"user_id": "reader_user", "traits": {"plan": "pro"}}])
     reader = Reader(server.read_key, endpoint=server.url)
     assert reader.event("rd-44", wait=10) is not None
     for _ in range(100):

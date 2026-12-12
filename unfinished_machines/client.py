@@ -144,6 +144,25 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _shift(timestamp: Any) -> int:
+    """How far a turn begun now with this `timestamp` is from now, in nanoseconds: negative
+    for the past. 0 for none, and for one that is not an ISO-8601 time."""
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        return 0
+    value = timestamp.strip()
+    if value.endswith(("Z", "z")):
+        value = value[:-1] + "+00:00"
+    try:
+        at = datetime.fromisoformat(value)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)          # as the server reads it
+        whole = at - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        nanos = (whole.days * 86400 + whole.seconds) * 1_000_000_000 + whole.microseconds * 1000
+        return nanos - time.time_ns()
+    except (ValueError, OverflowError):
+        return 0
+
+
 def _blank(value: Any) -> bool:
     return not isinstance(value, str) or not value.strip()
 
@@ -265,8 +284,16 @@ class Client:
                 self._tracing = Tracing(lambda span: (c := ref()) and c._enqueue_span(span),
                                         lambda: (c := ref()) and c._count_lost(1),
                                         service_name, redact_pii, mask)
+                # `instrument` says which model clients' calls are recorded. With False none
+                # is: not those of instrumentation that something else turned on, and not the
+                # spans a client library makes itself.
+                if isinstance(instrument, (list, tuple, set, frozenset)):
+                    only = list(instrument)
+                else:
+                    only = None if instrument else []
+                self._tracing.record(only)
                 if instrument:
-                    self._tracing.instrument(None if instrument is True else instrument)
+                    self._tracing.instrument(only)
             except Exception:
                 log.warning("tracing could not start; events are still sent", exc_info=True)
         if hasattr(os, "register_at_fork"):
@@ -284,8 +311,14 @@ class Client:
               attachments: list[dict[str, Any]] | None = None,
               feature_flags: dict[str, Any] | None = None,
               timestamp: str | None = None) -> Interaction:
-        """Open an event for one turn. Close it with `finish()`."""
+        """Open an event for one turn. Close it with `finish()`. The spans started before
+        then, in this thread or task, belong to the event: tool calls, tasks and model calls.
+
+        `timestamp` dates the turn, for one that is recorded later than it happened. Its
+        spans are moved with it: a model call made a second after `begin` is recorded a
+        second after `timestamp`."""
         try:
+            self._sends_events()
             if not self.enabled or _blank(user_id) or _blank(event):
                 if self.enabled:
                     log.error("begin needs a non-blank user_id and event; this turn is not tracked")
@@ -295,7 +328,7 @@ class Client:
                 return Interaction(None, event_id, {})
             identity = {"event_id": event_id, "user_id": user_id, "event": event,
                         "convo_id": convo_id or ""}
-            interaction = Interaction(self, event_id, identity)
+            interaction = Interaction(self, event_id, identity, _shift(timestamp))
             interaction._send({
                 "user_id": user_id, "event": event, "timestamp": timestamp or now_iso(),
                 "ai_data": {"input": input, "model": model, "convo_id": convo_id},
@@ -311,6 +344,7 @@ class Client:
     def resume(self, event_id: str, *, user_id: str | None = None, event: str | None = None,
                convo_id: str | None = None) -> Interaction:
         """An interaction for an event that another process began. Sends nothing."""
+        self._sends_events()
         if not self.enabled or _blank(event_id):
             return Interaction(None, "", {})
         if not sampled(event_id, self._sample_rate):
@@ -329,8 +363,13 @@ class Client:
                  tool_calls: list[dict[str, Any]] | None = None,
                  feature_flags: dict[str, Any] | None = None,
                  timestamp: str | None = None) -> str | None:
-        """Send a complete event in one call. Returns its id."""
+        """Send a complete event in one call. Returns its id.
+
+        The event has no spans, and so no token counts: a model call made before this, outside
+        any turn, belongs to no event. To have them, make the calls between `begin` and `finish`
+        (`begin` takes a `timestamp` too), or record them with `track_model_call`."""
         try:
+            self._sends_events()
             if not self.enabled:
                 return None
             if _blank(user_id) or _blank(event) or (_blank(input) and _blank(output)):
@@ -409,6 +448,7 @@ class Client:
         # `spans`: go on taking spans after this. The SIGTERM handler shuts down while the
         # application may still be winding up its own work; an explicit shutdown means done.
         if not spans and self._tracing:
+            self._tracing.release()
             self._tracing.shutdown()
         limit = self._flush_timeout if timeout is None else timeout
         started = time.monotonic()
@@ -442,6 +482,12 @@ class Client:
         self.shutdown()
 
     # --- queueing ---
+
+    def _sends_events(self) -> None:
+        """This application sends events itself (`begin`, `resume`, `track_ai`), so a model
+        call made outside any turn is not one of its turns: see `tracing._Outgoing.mode`."""
+        if self._tracing is not None:
+            self._tracing.sends_events()
 
     def _with_context(self, properties: dict[str, Any] | None) -> dict[str, Any]:
         return {**(properties or {}),
@@ -1216,6 +1262,8 @@ class Client:
     def _flush(self, timeout: float) -> FlushResult:
         if not self.enabled:
             return FlushResult(True, 0, 0, False)
+        if self._tracing is not None:
+            self._tracing.release()               # model calls held outside any turn
         deadline = time.monotonic() + timeout
         sent = self._drain(deadline)              # spans are on the same queue
         with self._lock:

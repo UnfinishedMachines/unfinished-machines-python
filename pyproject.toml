@@ -1,6 +1,6 @@
 [project]
 name = "unfinished-machines"
-version = "0.1.0"
+version = "0.1.1"
 description = "Send agent events and traces to Unfinished Machines"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -52,6 +52,7 @@ dev = [
     "opentelemetry-instrumentation-anthropic>=0.50.1",
     # The OpenTelemetry docs page sends spans with no SDK of ours; its example is run.
     "opentelemetry-exporter-otlp-proto-http>=1.36",
+    "pytest-xdist>=3.8.0",
 ]
 
 

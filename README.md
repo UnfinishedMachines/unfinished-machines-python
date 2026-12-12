@@ -34,7 +34,7 @@ um.flush()
 | `disabled` | `UM_DISABLED` | `False` | Send nothing, upload nothing and mirror nothing. Every call does nothing. `UM_DISABLED` takes `1`, `true` or `yes` |
 | `failed_dir` | `UM_FAILED_DIR` | none | A directory to keep what is given up on. See [Keeping what is given up on](#keeping-what-is-given-up-on) |
 | `project_id` | `UM_PROJECT_ID` | the key's project | A project slug, sent as a header. Must match the key's project |
-| `tracing` | | `True` | Record spans. With `False`, tool and task calls do nothing |
+| `tracing` | | `True` | Record spans. With `False`, tool and task calls do nothing and no model call is recorded, so events have no token counts and no measured [cost](https://unfinishedmachines.com/docs/platform/cost-tracking) |
 | `service_name` | | none | The `service.name` on spans, if your app has not set up OpenTelemetry itself |
 | `flush_timeout` | | `10.0` | Seconds `flush()` and `shutdown()` may take |
 | `max_queue_size` | | `10000` | Items held in memory, spans included. When full, the oldest are dropped and counted |
@@ -49,7 +49,7 @@ um.flush()
 | `uploads` | | `True` | Upload large attachments and long text as objects. See [Large attachments and long text](#large-attachments-and-long-text) |
 | `upload_threshold` | | `32768` | Bytes of UTF-8 above which an attachment's string value is uploaded (32 KiB) |
 | `redact_pii` | | `False` | Redact emails, card numbers, phone numbers, SSNs and secrets before sending. See [PII redaction](https://unfinishedmachines.com/docs/security/pii-redaction) |
-| `instrument` | | `True` | Record calls made with installed model clients. `False` for none, or a list of names. See [Tracing](https://unfinishedmachines.com/docs/sdk/tracing#model-calls) |
+| `instrument` | | `True` | Record calls made with model clients. `False` records none of them. A list such as `["openai"]` records only the clients it names. See [Tracing](https://unfinishedmachines.com/docs/sdk/tracing#model-calls) |
 
 For more than one project in a process, make clients yourself: `um.Client(api_key, **options)` has the same methods as the module.
 
@@ -70,7 +70,9 @@ Opens an event and returns an interaction. The event is sent at once, marked pen
 | `properties` | A dict of anything else |
 | `feature_flags` | The feature flags the turn ran with, such as `{"new_prompt": True}`. Each becomes the property `flag.<name>`; see [Compare](https://unfinishedmachines.com/docs/platform/compare) |
 | `attachments` | A list of `{"type": "text" or "code" or "image" or "iframe", "value": ..., "name": ..., "role": "input" or "output" or "context"}`. `value` is a string or bytes; for a file, give `"path"` in its place. See [Large attachments and long text](#large-attachments-and-long-text) |
-| `timestamp` | An ISO-8601 time, if the turn started earlier than now |
+| `timestamp` | An ISO-8601 time, if the turn started earlier than now. The steps recorded in the turn are dated from it; see [a turn recorded after the fact](https://unfinishedmachines.com/docs/sdk/tracing#a-turn-recorded-after-the-fact) |
+
+Model calls made between `begin` and `finish`, in the same thread or async task, are recorded as steps of the turn, with their token counts. See [Model calls](https://unfinishedmachines.com/docs/sdk/tracing#model-calls).
 
 If `user_id` or `event` is blank, an error is logged and the returned interaction does nothing. Your code keeps running.
 
@@ -98,6 +100,7 @@ um.flush()
 | `set_property(key, value)`, `set_properties(dict)` | Add properties. Nested dicts merge |
 | `add_attachments(list)` | Add attachments |
 | `tool(name, input=None)`, `task(name, input=None)`, `track_tool(...)` | Record steps. See [Tracing](https://unfinishedmachines.com/docs/sdk/tracing) |
+| `track_model_call(model, input_tokens=None, output_tokens=None, ...)` | Record a model call that has already happened, when nothing records it for you. See [Tracing](https://unfinishedmachines.com/docs/sdk/tracing#a-client-nothing-records) |
 | `finish(output=None, model=None, properties=None)` | Close the event |
 
 The decorators `@um.tool`, `@um.task` and `@um.interaction`, and `um.current()`, are described under [Tracing](https://unfinishedmachines.com/docs/sdk/tracing#decorators).
@@ -140,6 +143,8 @@ um.flush()
 ```
 
 Fields: `input`, `output`, `event_id`, `model`, `convo_id`, `properties`, `attachments`, `tool_calls`, `timestamp`. A tool call has `name` and optionally `id`, `input`, `output`, `error`, `duration_ms`, `timestamp`.
+
+An event sent this way has no model calls, so it has no token counts and its cost can only be estimated. A model call your app made before `track_ai` was outside any turn, and is not recorded. To record a turn with its model calls, use `begin` and `finish`; `begin` takes a `timestamp` for [a turn recorded after the fact](https://unfinishedmachines.com/docs/sdk/tracing#a-turn-recorded-after-the-fact).
 
 ## Large attachments and long text
 
@@ -268,7 +273,7 @@ Every other request in the package that carries a key or token follows it too, a
 | Where | With an address that breaks the rule | On a redirect |
 |---|---|---|
 | `Reader` | Raises `ValueError` when it is made, as for a missing key. It also takes `allow_http=True` | Raises `ReadError` with the code `redirect` |
-| `signup`, `check`, `simulate` commands | Print why and exit 2. The key is never printed | Print why and exit 2 |
+| `check`, `simulate` commands | Print why and exit 2. The key is never printed | Print why and exit 2 |
 | `resend` command | Prints why and exits 2 | Counts as a refusal: the file is kept, and it exits 1 |
 | `Simulation.tool` (simulated tools) | The request gets no simulated tools: `can_simulate_tools` is false | Not matched, with the reason |
 
@@ -322,7 +327,7 @@ If `mask` raises, that field is left out and an error is logged. If it raises on
 
 ## Sampling
 
-`sample_rate=0.25` sends a quarter of events. The choice is made from the event ID, so an event is kept or left out as a whole: its patches, its indicators and the spans of its `tool` and `task` calls go together, and every SDK makes the same choice for the same ID. `identify` is always sent. Spans from model-client instrumentation are not sampled.
+`sample_rate=0.25` sends a quarter of events. The choice is made from the event ID, so an event is kept or left out as a whole: its patches, its indicators, the spans of its `tool` and `task` calls and the model calls made in it go together, and every SDK makes the same choice for the same ID. `identify` is always sent. Spans from a framework's instrumentation are not sampled.
 
 ## Errors and logging
 

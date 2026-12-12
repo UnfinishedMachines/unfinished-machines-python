@@ -65,7 +65,11 @@ def test_begin_finish_with_tool_spans(server, client):
     assert spans["search_flights"]["input"] == '{"to": "SFO"}'
     assert spans["search_flights"]["output"] == '["UA 1", "AA 2"]'
     assert spans["search_flights"]["user_id"] == "user_1"
-    assert spans["search_flights"]["resource"]["service.name"] == "sdk-tests"
+    # The process's OpenTelemetry resource: named by the first client made in it (sdk-tests when
+    # this test runs first in its process), and carried by every span.
+    from opentelemetry import trace
+    named = trace.get_tracer_provider().resource.attributes["service.name"]
+    assert spans["search_flights"]["resource"]["service.name"] == named
     assert spans["pay"]["status"] == "error" and "declined" in spans["pay"]["status_message"]
     assert spans["lookup"]["duration_ms"] == 250
 

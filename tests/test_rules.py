@@ -462,8 +462,8 @@ def test_the_mask_and_redaction_see_every_part_of_every_span():
 
     provider = TracerProvider(resource=Resource.create(
         {"service.name": "svc", "deploy.owner": "ada@example.com", "note": "a secret"}))
-    provider.add_span_processor(_Outgoing(sent.append, lambda: lost.append(1), redact_pii=True,
-                                          mask=mask))
+    outgoing = _Outgoing(sent.append, lambda: lost.append(1), redact_pii=True, mask=mask)
+    provider.add_span_processor(outgoing)
     tracer = provider.get_tracer("opentelemetry.instrumentation.openai.v1")
     other = trace.SpanContext(0xAB, 0xCD, is_remote=True)
     with tracer.start_as_current_span(
@@ -476,6 +476,7 @@ def test_the_mask_and_redaction_see_every_part_of_every_span():
         span.set_status(Status(StatusCode.ERROR, "secret failure for ada@example.com"))
     with tracer.start_as_current_span("boom name"):
         pass
+    outgoing.release()               # a model call outside any turn is held, masked, until a flush
     assert len(sent) == 1 and lost == [1]                     # a name the mask fails on: dropped
     entry = sent[0]
     resource = attrs(entry["resource"]["attributes"])

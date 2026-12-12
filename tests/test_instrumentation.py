@@ -49,6 +49,8 @@ def test_openai_and_anthropic_calls_are_captured(server, model_api):
     # The Anthropic client's own span for the same call is not sent twice.
     assert sum(s["input_tokens"] for s in got["spans"]) == 32
 
+    # The event takes its model from its model calls a moment after they are stored.
+    server.until(turn.event_id, lambda e: e["ai_data"].get("model") == "claude-test")
     check = __import__("requests").get(
         f"{server.url}/events/{turn.event_id}/check",
         headers={"Authorization": f"Bearer {server.read_key}"}, timeout=10).json()

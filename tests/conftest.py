@@ -8,6 +8,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import random
 import socket
 import time
 import uuid
@@ -17,9 +18,20 @@ import requests
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port for a server about to be started. Below 32768, where the system hands out ports for
+    connections and bind(0), so nothing takes it between this check and the server's own bind;
+    and in a band of its own for each process of pytest -n, so they do not pick the same one."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    band = int(worker[2:]) if worker[:2] == "gw" and worker[2:].isdigit() and int(worker[2:]) < 37 else None
+    for _ in range(500):
+        port = 10000 + band * 600 + random.randrange(600) if band is not None else random.randrange(10000, 32000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("no free port below 32768")
 
 
 class Server:
@@ -49,7 +61,7 @@ class Server:
                          headers={"Authorization": f"Bearer {self.read_key}"}, timeout=wait + 5)
         return r.json() if r.status_code == 200 else None
 
-    def until(self, event_id, check, seconds=8):
+    def until(self, event_id, check, seconds=20):
         """The event once `check(event)` holds; the last state seen otherwise."""
         deadline = time.monotonic() + seconds
         got = None
@@ -60,7 +72,7 @@ class Server:
             time.sleep(0.1)
         return got
 
-    def events(self, seconds=5, **params):
+    def events(self, seconds=20, **params):
         """Matching events; an empty answer is asked again, since the worker
         applies a write a moment after it is accepted."""
         deadline = time.monotonic() + seconds
@@ -71,6 +83,18 @@ class Server:
             if found or time.monotonic() > deadline:
                 return found
             time.sleep(0.1)
+
+    def send(self, path, body, attempts=20):
+        """POST with the write key, sent again on 429 and 503 after the Retry-After the server
+        gives, as the SDKs do: a server on a busy machine refuses a request it cannot store in
+        time and stores nothing."""
+        for _ in range(attempts):
+            r = requests.post(f"{self.url}/{path}", json=body, timeout=10,
+                              headers={"Authorization": f"Bearer {self.write_key}"})
+            if r.status_code not in (429, 503):
+                return r
+            time.sleep(min(float(r.headers.get("Retry-After") or 1), 2))
+        return r
 
     def env(self):
         return {"UM_WRITE_KEY": self.write_key, "UM_ENDPOINT": self.url}

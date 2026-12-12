@@ -38,11 +38,11 @@ def project(server, tmp_path):
         pytest.skip("needs the local test server")
     event = "support_" + uuid.uuid4().hex[:6]
     ids = [f"{event}-{i}" for i in range(2)]
-    sent = requests.post(f"{server.url}/events/track", headers={"Authorization": f"Bearer {server.write_key}"}, json=[
+    sent = server.send("events/track", [
         {"event_id": event_id, "user_id": "u", "event": event,
          "ai_data": {"input": f"Where is my order A-100{i}?", "output": "It has shipped.", "model": "gpt-4o",
                      "tool_calls": [{"name": "lookup_order", "input": {"order_id": f"A-100{i}"}, "output": "shipped"}]}}
-        for i, event_id in enumerate(ids)], timeout=10)
+        for i, event_id in enumerate(ids)])
     assert sent.ok, sent.text
     for event_id in ids:
         assert server.until(event_id, lambda e: e.get("status") == "complete" and e.get("spans")) is not None

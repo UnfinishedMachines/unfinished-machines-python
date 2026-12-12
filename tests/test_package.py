@@ -1,6 +1,7 @@
 """The package as someone gets it who installs it from the repository: `pip install` of
 the folder into an environment that has nothing else, then imported from somewhere that is
 not the checkout. (A git URL with `subdirectory=sdk/python` builds the same folder.)"""
+import os
 import pathlib
 import shutil
 import subprocess
@@ -27,8 +28,11 @@ def installed(tmp_path_factory):
     shutil.copytree(HERE / "unfinished_machines", source / "unfinished_machines",
                     ignore=shutil.ignore_patterns("__pycache__"))
 
+    # Nothing of this run's own paths: a PYTHONPATH that names the checkout would import it from there.
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+
     def run(*args, cwd=tmp):
-        done = subprocess.run(args, capture_output=True, text=True, timeout=600, cwd=cwd, check=False)
+        done = subprocess.run(args, capture_output=True, text=True, timeout=600, cwd=cwd, check=False, env=env)
         assert done.returncode == 0, f"{' '.join(map(str, args))}\n{done.stdout}\n{done.stderr}"
         return done.stdout
 
@@ -67,6 +71,6 @@ def test_it_imports_in_an_empty_environment_and_knows_its_version(installed):
             "c = Client('um_test', endpoint='http://127.0.0.1:9/v1', tracing=False)\n"
             "print(um.__version__)\n")
     out = installed["run"](installed["python"], "-c", code)
-    assert out.strip() == "0.1.0"
+    assert out.strip() == "0.1.1"
     help_text = installed["run"](installed["bin"] / "unfinished-machines", "--help")
     assert "signup" in help_text and "check" in help_text

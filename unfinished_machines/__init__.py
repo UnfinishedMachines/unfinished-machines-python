@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .client import Client, FlushResult
 from .decorators import current, interaction, task, tool

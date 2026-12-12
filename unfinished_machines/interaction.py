@@ -13,7 +13,14 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
 from .redact import redact
-from .tracing import NOBODY, current_identity, current_owner, identity_attributes, text
+from .tracing import (
+    NOBODY,
+    current_identity,
+    current_owner,
+    current_shift,
+    identity_attributes,
+    text,
+)
 
 if TYPE_CHECKING:
     from .client import Client
@@ -44,10 +51,14 @@ class ToolCall:
 class Interaction:
     """With no client it does nothing, so a failed `begin` costs the application nothing."""
 
-    def __init__(self, client: Client | None, event_id: str, identity: dict[str, str]):
+    def __init__(self, client: Client | None, event_id: str, identity: dict[str, str],
+                 shift: int = 0):
         self._client = client
         self.event_id = event_id
         self._identity = identity
+        # Nanoseconds from the moment of `begin` to the `timestamp` it was given: the turn's
+        # spans are moved by as much (tracing.current_shift).
+        self._shift = shift
         self._token = None
         self._finished = False
 
@@ -61,6 +72,7 @@ class Interaction:
         tracing = self._client._tracing if self._client is not None else None
         self._owner_token = current_owner.set(
             tracing.owner if tracing is not None else NOBODY if self._client is not None else None)
+        self._shift_token = current_shift.set(self._shift)
 
     def _leave(self) -> None:
         if self._token is not None:
@@ -81,6 +93,12 @@ class Interaction:
             except ValueError:
                 pass
             self._owner_token = None
+        if getattr(self, "_shift_token", None) is not None:
+            try:
+                current_shift.reset(self._shift_token)
+            except ValueError:
+                pass
+            self._shift_token = None
 
     def __enter__(self) -> Interaction:
         return self
@@ -176,7 +194,7 @@ class Interaction:
         try:
             manager = tracer.start_as_current_span(
                 f"{name}.{kind}", attributes=self._attributes(kind, name, input),
-                record_exception=True, set_status_on_exception=True,
+                record_exception=True, set_status_on_exception=True, shift=self._shift,
             )
         except Exception:
             log.debug("could not start a span", exc_info=True)
@@ -207,10 +225,40 @@ class Interaction:
             if output is not None:
                 attributes["traceloop.entity.output"] = self._clean(output)
             span = tracer.start_span(f"{name}.tool", attributes=attributes, start_time=start,
-                                     context=trace.set_span_in_context(trace.get_current_span()))
+                                     context=trace.set_span_in_context(trace.get_current_span()),
+                                     shift=self._shift)
             if error:
                 # Masked and redacted when the span is queued, as every span's status is.
                 span.set_status(Status(StatusCode.ERROR, str(error)[:2000]))
             span.end(end_time=end)
         except Exception:
             log.debug("could not record a tool call", exc_info=True)
+
+    def track_model_call(self, model: str, *, input: Any = None, output: Any = None,
+                         input_tokens: int | None = None, output_tokens: int | None = None,
+                         error: str | None = None, duration_ms: float | None = None) -> None:
+        """Record a model call that has already happened, when nothing records it for you:
+        a client that is not instrumented, or a turn reported after the fact. The token
+        counts are what the turn's cost is worked out from."""
+        tracer = self._tracer()
+        if tracer is None:
+            return
+        try:
+            end = time.time_ns()
+            start = end - int((duration_ms or 0) * 1_000_000)
+            name = f"chat {model}"
+            attributes = self._attributes("llm", name, input)
+            attributes.update({"gen_ai.operation.name": "chat", "gen_ai.request.model": str(model)})
+            if output is not None:
+                attributes["traceloop.entity.output"] = self._clean(output)
+            for key, count in (("input", input_tokens), ("output", output_tokens)):
+                if isinstance(count, (int, float)) and not isinstance(count, bool) and count >= 0:
+                    attributes[f"gen_ai.usage.{key}_tokens"] = int(count)
+            span = tracer.start_span(name, attributes=attributes, start_time=start,
+                                     context=trace.set_span_in_context(trace.get_current_span()),
+                                     shift=self._shift)
+            if error:
+                span.set_status(Status(StatusCode.ERROR, str(error)[:2000]))
+            span.end(end_time=end)
+        except Exception:
+            log.debug("could not record a model call", exc_info=True)
